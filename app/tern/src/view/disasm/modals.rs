@@ -14,14 +14,14 @@
 use std::borrow::Cow;
 
 use stencil_disasm::{
-	DataKind, DisasmOp, EvalExprResult, ExportKind, LocalVarInfo, OperandRepr, SearchKind,
-	StaticSnapshot, TypeKind, TypeSummary, XrefEntry, static_eval_expr,
+	DataKind, DisasmOp, EvalExprResult, ExportKind, FunctionFolder, LocalVarInfo, OperandRepr,
+	SearchKind, StaticSnapshot, TypeKind, TypeSummary, XrefEntry, static_eval_expr,
 };
 use stencil_hash::{HashMap, HashSet};
 use stencil_kit::ToastLevel;
 use stencil_ui::{Document, Key, KeyPress, NodeId, RetainedComponent, Tag, ui};
 
-use super::{ActiveModal, BackendPhase, DisasmView, PendingKind, chord_label};
+use super::{ActiveModal, BackendPhase, DisasmView, FolderEdit, PendingKind, chord_label};
 use crate::{
 	session::{
 		Pane,
@@ -800,6 +800,7 @@ fn handle_action(app: &mut Tern, id: u64, act: &ModalAct) {
 					| ActiveModal::LoadHeader { path }
 					| ActiveModal::RunScript { path } => *path = val.clone(),
 					ActiveModal::BookmarkNote { note, .. } => *note = val.clone(),
+					ActiveModal::FunctionFolder { name, .. } => *name = val.clone(),
 					ActiveModal::SetLvarType { decl, .. }
 					| ActiveModal::SetStackVarType { decl, .. }
 					| ActiveModal::ForceCallType { decl, .. } => *decl = val.clone(),
@@ -1093,6 +1094,7 @@ fn modal_key(modal: &ActiveModal) -> String {
 		ActiveModal::LoadHeader { .. } => String::from("load_header"),
 		ActiveModal::RunScript { .. } => String::from("run_script"),
 		ActiveModal::BookmarkNote { ea, .. } => format!("bmark_note:{ea:x}"),
+		ActiveModal::FunctionFolder { edit, .. } => format!("func_folder:{edit:?}"),
 		ActiveModal::JumpBookmark { .. } => String::from("jump_bmark"),
 		ActiveModal::SetLvarType { func_ea, name, .. } => format!("lvar_type:{func_ea:x}:{name}"),
 		ActiveModal::SetLvarComment { func_ea, name, .. } => format!("lvar_cmt:{func_ea:x}:{name}"),
@@ -1935,6 +1937,53 @@ fn build_modal_spec(view: &DisasmView, block: &DisasmBlock, key: String) -> Moda
 			focus_secondary: false,
 			input_sync_seq: sync_seq,
 		},
+		ActiveModal::FunctionFolder { edit, name } => {
+			let (title, inside, apply_label) = match edit {
+				FolderEdit::Create { parent, .. } => (
+					stencil_i18n::tr!("disasm.new_folder_title"),
+					parent.as_str(),
+					stencil_i18n::tr!("disasm.create"),
+				),
+				FolderEdit::Rename { path } => (
+					stencil_i18n::tr!("disasm.rename_folder_title"),
+					path.as_str(),
+					stencil_i18n::tr!("files_carly.files_phone_acts.rename"),
+				),
+			};
+			ModalSpec {
+				key,
+				wide: false,
+				title: title.to_string(),
+				sub: inside
+					.strip_prefix('/')
+					.filter(|path| !path.is_empty())
+					.map(str::to_owned),
+				kbd: None,
+				head_extra: HeadExtra::None,
+				warn: None,
+				info: None,
+				body: ModalBody::SingleInput {
+					label:      None,
+					ph:         "Folder name…",
+					mono:       false,
+					spellcheck: false,
+					status:     None,
+				},
+				foot: Some(ModalFoot {
+					hint: None,
+					cancel_label: stencil_i18n::tr!("files_carly.file_close.cancel"),
+					preview_btn: false,
+					apply_label,
+					jump_calc: false,
+					apply_hidden: false,
+				}),
+				init_primary: name.clone(),
+				init_secondary: String::new(),
+				init_tertiary: String::new(),
+				focus_secondary: false,
+				input_sync_seq: sync_seq,
+			}
+		},
 		ActiveModal::BookmarkNote { ea, note } => ModalSpec {
 			key,
 			wide: false,
@@ -2280,7 +2329,7 @@ fn jump_candidates(view: &DisasmView, block: &DisasmBlock, raw_query: &str) -> V
 		}
 	}
 
-	for func in &view.sidebar.functions {
+	for func in view.sidebar.loaded_functions() {
 		let label = func.demangled.as_deref().unwrap_or(&func.name);
 		let score =
 			match_score(&ql, label, Some(func.ea)).or_else(|| match_score(&ql, &func.name, None));
@@ -3142,6 +3191,23 @@ fn submit_active(app: &mut Tern, id: u64) {
 				DisasmOp::RunScriptFile { path: p.clone() },
 				PendingKind::ScriptFile { path: p },
 			);
+			super::close_modal(app, id);
+		},
+		ActiveModal::FunctionFolder { edit, name } => {
+			let name = name.trim();
+			if !name.is_empty() {
+				let inside = |parent: &str| format!("{}/{name}", parent.trim_end_matches('/'));
+				let op = match edit {
+					FolderEdit::Create { parent, functions } => {
+						DisasmOp::CreateFunctionFolder { path: inside(&parent), functions }
+					},
+					FolderEdit::Rename { path } => {
+						let new_path = inside(FunctionFolder::parent(&path));
+						DisasmOp::RenameFunctionFolder { path, new_path }
+					},
+				};
+				super::submit_op(app, id, op, PendingKind::Mutation);
+			}
 			super::close_modal(app, id);
 		},
 		ActiveModal::BookmarkNote { ea, note } => {

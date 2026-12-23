@@ -1008,10 +1008,32 @@ fn encode_op(op: &DisasmOp) -> (&'static str, Value) {
 		DisasmOp::Decompile { func_ea, il_level } => {
 			("decompile", json!({ "func_ea": func_ea, "il_level": il_level }))
 		},
-		DisasmOp::ListFunctions { offset, limit, filter, sort } => (
+		DisasmOp::ListFunctions { offset, limit, filter, sort, named_only, folder } => (
 			"list_functions",
-			json!({ "offset": offset, "limit": limit, "filter": filter, "sort": sort }),
+			json!({
+				"offset": offset,
+				"limit": limit,
+				"filter": filter,
+				"sort": sort,
+				"named_only": named_only,
+				"folder": folder,
+			}),
 		),
+		DisasmOp::ListFunctionFolders { named_only } => {
+			("list_function_folders", json!({ "named_only": named_only }))
+		},
+		DisasmOp::CreateFunctionFolder { path, functions } => {
+			("create_function_folder", json!({ "path": path, "functions": functions }))
+		},
+		DisasmOp::RenameFunctionFolder { path, new_path } => {
+			("rename_function_folder", json!({ "path": path, "new_path": new_path }))
+		},
+		DisasmOp::DeleteFunctionFolder { path } => {
+			("delete_function_folder", json!({ "path": path }))
+		},
+		DisasmOp::MoveFunctions { functions, folder } => {
+			("move_functions", json!({ "functions": functions, "folder": folder }))
+		},
 		DisasmOp::ListStrings { offset, limit, filter, sort } => (
 			"list_strings",
 			json!({ "offset": offset, "limit": limit, "filter": filter, "sort": sort }),
@@ -1211,6 +1233,9 @@ fn decode_reply(op: &DisasmOp, val: Value, fallback_db_path: &str) -> Result<Dis
 			DisasmReply::Decompile(serde_json::from_value(val)?)
 		},
 		DisasmOp::ListFunctions { .. } => DisasmReply::Functions(serde_json::from_value(val)?),
+		DisasmOp::ListFunctionFolders { .. } => {
+			DisasmReply::FunctionFolders(serde_json::from_value(val)?)
+		},
 		DisasmOp::ListStrings { .. } => DisasmReply::Strings(serde_json::from_value(val)?),
 		DisasmOp::ListImports { .. } => DisasmReply::Imports(serde_json::from_value(val)?),
 		DisasmOp::ListExports { .. } => DisasmReply::Exports(serde_json::from_value(val)?),
@@ -1254,6 +1279,10 @@ fn decode_reply(op: &DisasmOp, val: Value, fallback_db_path: &str) -> Result<Dis
 		| DisasmOp::MakeDataEx { .. }
 		| DisasmOp::SetOperandReprEx { .. }
 		| DisasmOp::DeleteFunction { .. }
+		| DisasmOp::CreateFunctionFolder { .. }
+		| DisasmOp::RenameFunctionFolder { .. }
+		| DisasmOp::DeleteFunctionFolder { .. }
+		| DisasmOp::MoveFunctions { .. }
 		| DisasmOp::EditFunction { .. }
 		| DisasmOp::SetFuncEnd { .. }
 		| DisasmOp::RenameStackVar { .. }
@@ -1317,6 +1346,23 @@ mod tests {
 				"set_operand_repr_ex",
 			),
 			(DisasmOp::DeleteFunction { ea: 1 }, "delete_function"),
+			(DisasmOp::ListFunctionFolders { named_only: true }, "list_function_folders"),
+			(
+				DisasmOp::CreateFunctionFolder { path: String::from("/net"), functions: vec![1] },
+				"create_function_folder",
+			),
+			(
+				DisasmOp::RenameFunctionFolder {
+					path:     String::from("/net"),
+					new_path: String::from("/http"),
+				},
+				"rename_function_folder",
+			),
+			(DisasmOp::DeleteFunctionFolder { path: String::from("/net") }, "delete_function_folder"),
+			(
+				DisasmOp::MoveFunctions { functions: vec![1], folder: String::from("/") },
+				"move_functions",
+			),
 			(
 				DisasmOp::EditFunction {
 					ea:       1,

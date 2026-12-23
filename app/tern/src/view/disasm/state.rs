@@ -14,13 +14,16 @@ use stencil_canvas::camera::Camera;
 use stencil_disasm::{
 	AssembleResult, BackendId, BinaryMeta, BytesChunk, CfgGraph, CfgLayout, DecompileOptions,
 	DecompiledFunc, DisasmLine, DisasmOp, EaInfo, EvalExprResult, ExportInfo, ExportKind,
-	FunctionInfo, ImportInfo, LinearMetrics, ListSort, NameInfo, NavBand, PagedList, PatchedByte,
-	ProblemInfo, ProgressEvent, ProximityGraph, SearchHit, SearchKind, SegmentInfo, SignatureInfo,
-	StackFrameInfo, StaticSnapshot, StringInfo, TypeDetail, TypeLibInfo, TypeSummary, XrefTreeNode,
-	XrefsResult,
+	FunctionFolder, FunctionInfo, ImportInfo, LinearMetrics, ListSort, NameInfo, NavBand, PagedList,
+	PatchedByte, ProblemInfo, ProgressEvent, ProximityGraph, SearchHit, SearchKind, SegmentInfo,
+	SignatureInfo, StackFrameInfo, StaticSnapshot, StringInfo, TypeDetail, TypeLibInfo, TypeSummary,
+	XrefTreeNode, XrefsResult,
 };
 use stencil_hash::{HashMap, HashSet};
 use stencil_ui::{Document, NodeId};
+
+use super::pages::PageKey;
+use crate::session::disasm::SideTab;
 
 /// Maximum navigation history depth (`Esc` / `⌘[` / `⌘]`).
 pub const MAX_NAV_HISTORY: usize = 256;
@@ -61,18 +64,12 @@ pub enum PendingKind {
 	CallGraph(u64),
 	/// Decompile function at `func_ea`.
 	Decompile { func_ea: u64, il_level: Option<String> },
-	/// Paginated Functions list.
-	Functions { filter_seq: u64 },
-	/// Paginated Strings list.
-	Strings { filter_seq: u64 },
-	/// Paginated Imports list.
-	Imports { filter_seq: u64 },
-	/// Paginated Exports list.
-	Exports { filter_seq: u64 },
+	/// Page of a navigator table.
+	Page(PageKey),
+	/// Function folders.
+	FunctionFolders,
 	/// Segments list.
 	Segments,
-	/// Paginated Local Types list.
-	Types { filter_seq: u64 },
 	/// Detailed layout for local type `name`.
 	TypeDetail(String),
 	/// Cross-references for `ea` (if `open_modal`, opens the `X` picker).
@@ -95,10 +92,6 @@ pub enum PendingKind {
 	Save,
 	/// Function stack frame layout (`Ctrl+K`).
 	StackFrame(u64),
-	/// Paginated Names table (`Shift+F4`).
-	Names { filter_seq: u64 },
-	/// Paginated Analysis Problems table.
-	Problems,
 	/// Available & loaded type libraries (`Shift+F11`).
 	TypeLibs,
 	/// Available & applied FLIRT signatures (`Shift+F5`).
@@ -153,6 +146,15 @@ impl TopMenuKind {
 			Self::Decompiler => "Decompiler",
 		}
 	}
+}
+
+/// What [`ActiveModal::FunctionFolder`] names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderEdit {
+	/// A new folder inside `parent`, `functions` moving into it.
+	Create { parent: String, functions: Vec<u64> },
+	/// The folder at `path`.
+	Rename { path: String },
 }
 
 /// Active floating glass modal / anchored popover inside a Disasm block.
@@ -221,6 +223,8 @@ pub enum ActiveModal {
 	RunScript { path: String },
 	/// `Alt+M` — Add or edit bookmark description at `ea`.
 	BookmarkNote { ea: u64, note: String },
+	/// Name a new function folder, or rename one.
+	FunctionFolder { edit: FolderEdit, name: String },
 	/// `Ctrl+M` — Jump to a saved bookmark.
 	JumpBookmark { query: String, selected: usize },
 	/// `Y` (pseudocode) — Set C type of local variable `name` in `func_ea`.
@@ -465,7 +469,17 @@ pub struct SidebarState {
 	pub filter_seq:      u64,
 	/// Active sort key.
 	pub sort:            ListSort,
-	/// Loaded functions page + total.
+	/// Pages on their way.
+	pub loading:         Vec<PageKey>,
+	/// [`Self::filter_seq`] each table was last loaded at, by [`SideTab`].
+	pub loaded_seq:      [u64; SideTab::ALL.len()],
+	/// Leave out functions named after their address.
+	pub named_only:      bool,
+	/// Function folders, each parent before its children.
+	pub folders:         Vec<FunctionFolder>,
+	/// Open folders and the functions loaded for each.
+	pub open_folders:    HashMap<String, PagedList<FunctionInfo>>,
+	/// Loaded functions (with folders shown, those in none) + total.
 	pub functions:       Vec<FunctionInfo>,
 	pub functions_total: u64,
 	/// Loaded strings page + total.
@@ -717,7 +731,7 @@ impl DisasmView {
 		{
 			return Some(name.clone());
 		}
-		if let Some(f) = self.sidebar.functions.iter().find(|f| f.ea == ea) {
+		if let Some(f) = self.sidebar.function(ea) {
 			return Some(f.name.clone());
 		}
 		if let Some(n) = self.names.items.iter().find(|n| n.ea == ea) {
@@ -763,7 +777,7 @@ impl DisasmView {
 
 	/// Finds the enclosing function EA for `ea` using the loaded functions list.
 	pub fn find_func_containing(&self, ea: u64) -> Option<u64> {
-		for f in &self.sidebar.functions {
+		for f in self.sidebar.loaded_functions() {
 			let end = if f.end_ea > f.ea {
 				f.end_ea
 			} else {

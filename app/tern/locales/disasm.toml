@@ -90,6 +90,10 @@ tr = "Yorum"
 en = "Copy line"
 tr = "Satırı kopyala"
 
+[disasm.create]
+en = "Create"
+tr = "Oluştur"
+
 [disasm.cycle_sidebar_full_rail_hidden]
 en = "Cycle sidebar: Full / Rail / Hidden ([)"
 tr = "Kenar çubuğu: Tam / Dar / Gizli ([)"
@@ -97,6 +101,10 @@ tr = "Kenar çubuğu: Tam / Dar / Gizli ([)"
 [disasm.cycle_sidebar_visibility]
 en = "Cycle sidebar visibility"
 tr = "Kenar çubuğu görünümünü değiştir"
+
+[disasm.delete_folder_keep_functions]
+en = "Delete folder, keep functions"
+tr = "Klasörü sil, işlevleri koru"
 
 [disasm.disassembler_drawer]
 en = "Disassembler Drawer"
@@ -129,10 +137,6 @@ tr = "Dışa aktar"
 [disasm.expression_calculator]
 en = "Expression calculator"
 tr = "İfade hesaplayıcısı"
-
-[disasm.fetch_next_page]
-en = "Fetch next page"
-tr = "Sonraki sayfayı yükle"
 
 [disasm.file]
 en = "File"
@@ -202,17 +206,21 @@ tr = "Sonuca git"
 en = "Load"
 tr = "Yükle"
 
-[disasm.load_more]
-en = "Load more"
-tr = "Daha fazla yükle"
-
 [disasm.loading]
 en = "loading…"
 tr = "Yükleniyor…"
 
+[disasm.move_to_folder]
+en = "Move to folder"
+tr = "Klasöre taşı"
+
 [disasm.name]
 en = "Name"
 tr = "Ad"
+
+[disasm.named_only]
+en = "Hide functions without a name"
+tr = "Adsız işlevleri gizle"
 
 [disasm.navigate_back]
 en = "Navigate back"
@@ -233,6 +241,18 @@ tr = "Gezgin"
 [disasm.navigator_sections]
 en = "Navigator sections"
 tr = "Gezgin bölümleri"
+
+[disasm.new_folder]
+en = "New folder…"
+tr = "Yeni klasör…"
+
+[disasm.new_folder_inside]
+en = "New folder inside…"
+tr = "İçinde yeni klasör…"
+
+[disasm.new_folder_title]
+en = "New folder"
+tr = "Yeni klasör"
 
 [disasm.no_database_mutations_recorded_in_this_session]
 en = "No database mutations recorded in this session."
@@ -282,9 +302,17 @@ tr = "Geri alınan değişikliği yinele"
 en = "Remove bookmark"
 tr = "Yer imini kaldır"
 
+[disasm.remove_from_folder]
+en = "Remove from folder"
+tr = "Klasörden çıkar"
+
 [disasm.rename]
 en = "Rename…"
 tr = "Yeniden adlandır…"
+
+[disasm.rename_folder_title]
+en = "Rename folder"
+tr = "Klasörü yeniden adlandır"
 
 [disasm.rename_variable]
 en = "Rename variable"
@@ -334,14 +362,6 @@ tr = "Veritabanını kaydet (kaydedilmemiş değişiklikler)"
 en = "Search…"
 tr = "Ara…"
 
-[disasm.search_menu]
-en = "Search"
-tr = "Ara"
-
-[disasm.xref_tree_hint]
-en = "Choose To or From (Shift+X) to expand recursive references."
-tr = "Yinelemeli başvuruları açmak için Hedef veya Kaynak düğmesini seçin (Shift+X)."
-
 [disasm.search_binary]
 en = "Search binary"
 tr = "İkili dosyada ara"
@@ -349,6 +369,10 @@ tr = "İkili dosyada ara"
 [disasm.search_downward_forward]
 en = "Search downward (forward)"
 tr = "Aşağı doğru ara"
+
+[disasm.search_menu]
+en = "Search"
+tr = "Ara"
 
 [disasm.search_upward_backward]
 en = "Search upward (backward)"
@@ -449,3 +473,7 @@ tr = "Görünüm ve düzen"
 [disasm.waiting_for_backend_analysis]
 en = "Waiting for backend analysis…"
 tr = "Analizin tamamlanması bekleniyor…"
+
+[disasm.xref_tree_hint]
+en = "Choose To or From (Shift+X) to expand recursive references."
+tr = "Yinelemeli başvuruları açmak için Hedef veya Kaynak düğmesini seçin (Shift+X)."
