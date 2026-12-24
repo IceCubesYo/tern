@@ -148,13 +148,29 @@ impl TopMenuKind {
 	}
 }
 
-/// What [`ActiveModal::FunctionFolder`] names.
+/// The function folder a name is being typed for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FolderEdit {
 	/// A new folder inside `parent`, `functions` moving into it.
 	Create { parent: String, functions: Vec<u64> },
 	/// The folder at `path`.
 	Rename { path: String },
+}
+
+impl FolderEdit {
+	/// The operation giving the folder `name`.
+	pub fn named(self, name: &str) -> DisasmOp {
+		let inside = |parent: &str| format!("{}/{name}", parent.trim_end_matches('/'));
+		match self {
+			Self::Create { parent, functions } => {
+				DisasmOp::CreateFunctionFolder { path: inside(&parent), functions }
+			},
+			Self::Rename { path } => {
+				let new_path = inside(FunctionFolder::parent(&path));
+				DisasmOp::RenameFunctionFolder { path, new_path }
+			},
+		}
+	}
 }
 
 /// Active floating glass modal / anchored popover inside a Disasm block.
@@ -223,8 +239,6 @@ pub enum ActiveModal {
 	RunScript { path: String },
 	/// `Alt+M` — Add or edit bookmark description at `ea`.
 	BookmarkNote { ea: u64, note: String },
-	/// Name a new function folder, or rename one.
-	FunctionFolder { edit: FolderEdit, name: String },
 	/// `Ctrl+M` — Jump to a saved bookmark.
 	JumpBookmark { query: String, selected: usize },
 	/// `Y` (pseudocode) — Set C type of local variable `name` in `func_ea`.
@@ -479,6 +493,10 @@ pub struct SidebarState {
 	pub folders:         Vec<FunctionFolder>,
 	/// Open folders and the functions loaded for each.
 	pub open_folders:    HashMap<String, PagedList<FunctionInfo>>,
+	/// Whether [`Self::functions`] is what no folder holds, not every match.
+	pub functions_tree:  bool,
+	/// Key of the row the arrow keys are on while folders show.
+	pub tree_row:        Option<u64>,
 	/// Loaded functions (with folders shown, those in none) + total.
 	pub functions:       Vec<FunctionInfo>,
 	pub functions_total: u64,
@@ -614,6 +632,9 @@ pub struct DisasmView {
 	pub cursor_ea:       u64,
 	/// Enclosing function start EA for `cursor_ea`, if known.
 	pub current_func_ea: Option<u64>,
+	/// Cursor whose function no loaded row holds: its graph and pseudocode wait
+	/// for the worker's [`EaInfo`].
+	pub unresolved_ea:   Option<u64>,
 	/// Active modal dialog state and sync sequence counters.
 	pub modal:           ActiveModal,
 	pub modal_rev:       u64,

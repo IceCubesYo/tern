@@ -3459,10 +3459,10 @@ def _function_folders():
         if tree is not None:
             visitor = _FolderVisitor(tree)
             tree.traverse(visitor)
-            members = {path: [] for path in visitor.paths.values() if path != "/"}
+            members = {path: set() for path in visitor.paths.values() if path != "/"}
             for parent, ea in visitor.entries:
                 path = visitor.paths[parent]
-                members[path].append(ea)
+                members[path].add(ea)
                 folder_of[ea] = path
         _FUNC_FOLDERS = (members, folder_of)
     return _FUNC_FOLDERS
@@ -3479,10 +3479,10 @@ def _function_order(sort, pattern, named_only, folder):
     if order is not None:
         return order
     if folder is None:
-        order = list(idautils.Functions())
+        order = [int(f.start_ea) for f in _funcs()]
     elif folder == "/":
         folder_of = _function_folders()[1]
-        order = [ea for ea in idautils.Functions() if ea not in folder_of]
+        order = [ea for ea in (int(f.start_ea) for f in _funcs()) if ea not in folder_of]
     else:
         order = sorted(ea for ea in _function_folders()[0].get(folder, ()) if _is_func_start(ea))
     if named_only:
@@ -3603,19 +3603,109 @@ def _entry_path(tree, ea):
     return tree.get_abspath(tree.find_entry(ida_dirtree.direntry_t(ea, False)))
 
 
-def _move_to_folder(tree, ea, folder):
-    src = _entry_path(tree, ea)
-    if not src:
-        raise LookupError(f"no function at 0x{ea:x}")
-    if _folder_parent(src) == folder:
-        return
-    code = tree.rename(src, folder)
-    if code == ida_dirtree.DTE_ALREADY_EXISTS and folder == "/":
-        # The root lists the function already: drop the folder's entry.
-        code = tree.unlink(src)
-        if code == ida_dirtree.DTE_OK and not _entry_path(tree, ea):
-            code = tree.link("/" + src.rsplit("/", 1)[1])
-    _check_folder(tree, code, f"cannot move {_function_name(ea)}")
+class _FolderEdits:
+    """Folder writes that are undone, last first, when the block raises."""
+
+    def __init__(self, tree):
+        self.tree = tree
+        self.undo = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _type, error, _traceback):
+        if error is None:
+            return
+        failed = []
+        for path, rank, inverse in reversed(self.undo):
+            try:
+                self._restore(path, rank, inverse)
+            except Exception as e:
+                failed.append(str(e))
+        _invalidate_function_lists()
+        if failed:
+            message = _error(error)["message"]
+            raise RuntimeError(f"{message}; the folders were not fully restored: {'; '.join(failed)}") from error
+
+    def _rank(self, path):
+        """Position of `path` in its folder, None if there is no such entry."""
+        cursor = self.tree.make_cursor(path)
+        return cursor.rank if self.tree.resolve_cursor(cursor).valid() else None
+
+    def _write(self, path, what, write, inverse):
+        """Run `write`, which adds or removes the entry `path`."""
+        # Logged first: an interrupt can land right after the write.
+        self.undo.append((path, self._rank(path), inverse))
+        _check_folder(self.tree, write(), what)
+
+    def _restore(self, path, rank, inverse):
+        now = self._rank(path)
+        if (now is None) == (rank is None):
+            return
+        _check_folder(self.tree, inverse(), f"cannot restore {path[1:]}")
+        if rank is not None:
+            delta = rank - self._rank(path)
+            if delta:
+                _check_folder(self.tree, self.tree.change_rank(path, delta), f"cannot reorder {path[1:]}")
+
+    def mkdir(self, path, what):
+        self._write(path, what, lambda: self.tree.mkdir(path), lambda: self.tree.rmdir(path))
+
+    def rmdir(self, path, what):
+        self._write(path, what, lambda: self.tree.rmdir(path), lambda: self.tree.mkdir(path))
+
+    def link(self, path, what):
+        self._write(path, what, lambda: self.tree.link(path), lambda: self.tree.unlink(path))
+
+    def unlink(self, path, what):
+        self._write(path, what, lambda: self.tree.unlink(path), lambda: self.tree.link(path))
+
+    def move(self, src, dst, what):
+        """Move the entry `src` to `dst`, which keeps its name."""
+        self._write(
+            src,
+            what,
+            lambda: self.tree.rename(src, _folder_parent(dst)),
+            lambda: self.tree.rename(dst, _folder_parent(src)),
+        )
+
+    def move_functions(self, moves):
+        for src, dst, what in moves:
+            if self._rank(dst) is None:
+                self.move(src, dst, what)
+                continue
+            # The target lists the function already: drop the other entry.
+            self.unlink(src, what)
+            if self._rank(dst) is None:
+                self.link(dst, what)
+
+
+def _plan_moves(tree, eas, folder, source=None):
+    """(path, new path, error text) per function to move to `folder`; raises if one cannot move.
+
+    `source` is the folder to take the functions from, for those that several folders list.
+    """
+    moves = []
+    for ea in dict.fromkeys(eas):
+        src = _entry_path(tree, ea)
+        if not src:
+            raise LookupError(f"no function at 0x{ea:x}")
+        name = src.rsplit("/", 1)[1]
+        if source is not None:
+            src = f"{source}/{name}"
+        if _folder_parent(src) == folder:
+            continue
+        what = f"cannot move {_function_name(ea)}"
+        dst = _folder_path(f"{folder}/{name}")
+        # A folder can have the function's name, and a path then means the folder.
+        entry = tree.resolve_path(src)
+        if not entry.valid():
+            _check_folder(tree, ida_dirtree.DTE_NOT_FOUND, what)
+        target = tree.resolve_path(dst)
+        if entry.isdir or (target.valid() and (target.isdir or int(target.idx) != ea)):
+            _check_folder(tree, ida_dirtree.DTE_ALREADY_EXISTS, what)
+        moves.append((src, dst, what))
+    return moves
 
 
 def _folder_result(summary):
@@ -3629,9 +3719,19 @@ def _rpc_create_function_folder(params):
         raise ValueError("a folder needs a name")
     if tree.isdir(path):
         raise ValueError(f"{path[1:]} already exists")
-    _check_folder(tree, tree.mkdir(path), f"cannot create {path[1:]}")
-    for ea in params.get("functions") or ():
-        _move_to_folder(tree, int(ea), path)
+    what = f"cannot create {path[1:]}"
+    missing = []
+    folder = path
+    while not tree.isdir(folder):
+        if tree.resolve_path(folder).valid():
+            _check_folder(tree, ida_dirtree.DTE_ALREADY_EXISTS, what)
+        missing.append(folder)
+        folder = _folder_parent(folder)
+    moves = _plan_moves(tree, [int(ea) for ea in params.get("functions") or ()], path)
+    with _FolderEdits(tree) as edits:
+        for folder in reversed(missing):
+            edits.mkdir(folder, what)
+        edits.move_functions(moves)
     return _folder_result(f"Created folder {path[1:]}")
 
 
@@ -3659,16 +3759,23 @@ def _rpc_delete_function_folder(params):
         raise LookupError(f"no folder {path[1:]}")
     parent = _folder_parent(path)
     members = _function_folders()[0]
-    children = [child for child in members if _folder_parent(child) == path]
-    for child in children:
+    children = []
+    for child in members:
+        if _folder_parent(child) != path:
+            continue
         target = _folder_path(f"{parent}/{child.rsplit('/', 1)[1]}")
         if tree.isdir(target):
             raise ValueError(f"{target[1:]} already exists")
-    for ea in list(members[path]):
-        _move_to_folder(tree, ea, parent)
-    for child in children:
-        _check_folder(tree, tree.rename(child, parent), f"cannot move {child[1:]}")
-    _check_folder(tree, tree.rmdir(path), f"cannot delete {path[1:]}")
+        what = f"cannot move {child[1:]}"
+        if tree.resolve_path(target).valid():
+            _check_folder(tree, ida_dirtree.DTE_ALREADY_EXISTS, what)
+        children.append((child, target, what))
+    moves = _plan_moves(tree, sorted(members[path]), parent, path)
+    with _FolderEdits(tree) as edits:
+        edits.move_functions(moves)
+        for child, target, what in children:
+            edits.move(child, target, what)
+        edits.rmdir(path, f"cannot delete {path[1:]}")
     return _folder_result(f"Deleted folder {path[1:]}")
 
 
@@ -3678,8 +3785,9 @@ def _rpc_move_functions(params):
     if not tree.isdir(folder):
         raise LookupError(f"no folder {folder[1:]}")
     eas = [int(ea) for ea in params.get("functions") or ()]
-    for ea in eas:
-        _move_to_folder(tree, ea, folder)
+    moves = _plan_moves(tree, eas, folder)
+    with _FolderEdits(tree) as edits:
+        edits.move_functions(moves)
     what = _function_name(eas[0]) if len(eas) == 1 else f"{len(eas)} functions"
     where = f"to {folder[1:]}" if folder != "/" else "out of its folder"
     return _folder_result(f"Moved {what} {where}")

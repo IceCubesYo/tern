@@ -8,6 +8,7 @@
 use stencil_disasm::{
 	DisasmOp, DisasmReply, FunctionFolder, FunctionInfo, PagedList, static_list_names,
 };
+use stencil_hash::HashSet;
 
 use super::{BackendPhase, DisasmView, PendingKind, SidebarState, submit_op};
 use crate::{session::disasm::SideTab, view::Tern};
@@ -42,9 +43,24 @@ impl SidebarState {
 		self.loaded_functions().find(|f| f.ea == ea)
 	}
 
-	/// Whether the Functions table shows folders.
-	pub fn shows_folders(&self) -> bool {
-		!self.folders.is_empty() && self.filter.trim().is_empty()
+	/// Whether the Functions table shows folders: its loaded rows decide, not
+	/// the filter, whose own rows may still be on their way.
+	pub const fn shows_folders(&self) -> bool {
+		self.functions_tree && !self.folders.is_empty()
+	}
+
+	/// Takes `functions` out of every list, for the page that has them now.
+	fn disown(&mut self, functions: &[FunctionInfo]) {
+		let taken: HashSet<u64> = functions.iter().map(|f| f.ea).collect();
+		let folders = self
+			.open_folders
+			.values_mut()
+			.map(|list| (&mut list.items, &mut list.total));
+		for (items, total) in folders.chain([(&mut self.functions, &mut self.functions_total)]) {
+			let before = items.len();
+			items.retain(|f| !taken.contains(&f.ea));
+			*total = total.saturating_sub((before - items.len()) as u64);
+		}
 	}
 
 	/// Whether a page of `tab` (of `folder`'s functions) is on its way.
@@ -66,9 +82,15 @@ impl SidebarState {
 	/// Starts the lists over for a new filter or sort.
 	pub const fn query_changed(&mut self) {
 		self.selected_idx = 0;
+		self.tree_row = None;
 		self.filter_seq = self.filter_seq.wrapping_add(1);
 		self.rev = self.rev.wrapping_add(1);
 	}
+}
+
+/// Whether the filter and sort call for the Functions table as a tree.
+fn wants_tree(view: &DisasmView) -> bool {
+	view.meta.capabilities.function_folders && view.sidebar.filter.trim().is_empty()
 }
 
 /// Loads `tab` from its start, as far as `rows`.
@@ -77,7 +99,7 @@ fn load(app: &mut Tern, id: u64, tab: SideTab, rows: impl Fn(usize) -> usize) {
 		return;
 	};
 	let table = rows(loaded(view, tab));
-	let folders: Vec<(String, usize)> = if tab == SideTab::Functions {
+	let folders: Vec<(String, usize)> = if tab == SideTab::Functions && wants_tree(view) {
 		view
 			.sidebar
 			.open_folders
@@ -151,6 +173,13 @@ pub fn more(app: &mut Tern, id: u64, tab: SideTab, folder: Option<String>) {
 	if view.sidebar.is_loading(tab, folder.as_deref()) {
 		return;
 	}
+	if view.sidebar.loaded_seq[tab as usize] != view.sidebar.filter_seq {
+		// The rows showing are an earlier filter's: nothing extends them.
+		if !view.sidebar.is_loading(tab, None) {
+			restart(app, id, tab);
+		}
+		return;
+	}
 	let offset = match &folder {
 		None => loaded(view, tab),
 		Some(path) => match view.sidebar.open_folders.get(path) {
@@ -177,13 +206,16 @@ pub fn toggle_folder(app: &mut Tern, id: u64, path: &str) {
 	let Some(view) = app.stage.registered_mut::<DisasmView>(id) else {
 		return;
 	};
+	let tree = wants_tree(view);
 	let side = &mut view.sidebar;
 	side.rev = side.rev.wrapping_add(1);
 	if side.open_folders.remove(path).is_none() {
 		side
 			.open_folders
 			.insert(path.to_owned(), PagedList::default());
-		fetch(app, id, SideTab::Functions, Some(path.to_owned()), 0, PAGE);
+		if tree {
+			fetch(app, id, SideTab::Functions, Some(path.to_owned()), 0, PAGE);
+		}
 	}
 	app.render();
 }
@@ -230,11 +262,10 @@ fn fetch(
 	}
 	let op = match tab {
 		SideTab::Functions => {
-			let tree = view.meta.capabilities.function_folders && filter.is_none();
 			let folder = key
 				.folder
 				.clone()
-				.or_else(|| tree.then(|| String::from("/")));
+				.or_else(|| wants_tree(view).then(|| String::from("/")));
 			let named_only = view.sidebar.named_only;
 			DisasmOp::ListFunctions { offset, limit, filter, sort, named_only, folder }
 		},
@@ -254,12 +285,26 @@ fn fetch(
 
 /// Puts a page in its list.
 fn apply(view: &mut DisasmView, key: &PageKey, reply: DisasmReply) {
+	let tree = wants_tree(view);
 	let side = &mut view.sidebar;
 	match (reply, &key.folder) {
 		(DisasmReply::Functions(page), None) => {
+			if page.offset == 0 {
+				side.functions_tree = tree;
+				if side.loaded_seq[key.tab as usize] != key.seq {
+					// The folders' functions, in this query's order, come next.
+					for list in side.open_folders.values_mut() {
+						*list = PagedList::default();
+					}
+				}
+				side.disown(&page.items);
+			}
 			merge(&mut side.functions, &mut side.functions_total, page);
 		},
 		(DisasmReply::Functions(page), Some(path)) => {
+			if page.offset == 0 {
+				side.disown(&page.items);
+			}
 			if let Some(list) = side.open_folders.get_mut(path) {
 				merge(&mut list.items, &mut list.total, page);
 			}

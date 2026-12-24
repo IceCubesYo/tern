@@ -27,6 +27,9 @@ pub mod pages;
 pub mod pseudo;
 pub mod sidebar;
 pub mod state;
+#[cfg(all(test, native))]
+mod tests;
+pub mod world;
 
 use std::{
 	fs,
@@ -610,6 +613,7 @@ fn mount(ui: &mut Document, body: NodeId, id: u64, block: &DisasmBlock) -> Disas
 		nav_forward: Vec::new(),
 		cursor_ea: block.cursor_ea,
 		current_func_ea: None,
+		unresolved_ea: None,
 		modal: ActiveModal::None,
 		modal_rev: 0,
 		modal_input_seq: 0,
@@ -978,18 +982,13 @@ fn sync_one(ui: &mut Document, view: &mut DisasmView, block: &DisasmBlock) {
 				.current_func_ea
 				.or_else(|| view.find_func_containing(view.cursor_ea))
 				.and_then(|fea| {
-					view
-						.sidebar
-						.functions
-						.iter()
-						.find(|f| f.ea == fea)
-						.map(|f| {
-							if block.demangle {
-								f.demangled.as_deref().unwrap_or(f.name.as_str()).to_owned()
-							} else {
-								f.name.clone()
-							}
-						})
+					view.sidebar.function(fea).map(|f| {
+						if block.demangle {
+							f.demangled.as_deref().unwrap_or(f.name.as_str()).to_owned()
+						} else {
+							f.name.clone()
+						}
+					})
 				})
 		})
 		.or_else(|| (view.cursor_ea != 0).then(|| view.fmt_ea(view.cursor_ea)))
@@ -1259,6 +1258,7 @@ fn handle_event(app: &mut Tern, id: u64, ev: DisasmEvent) {
 							stencil_kit::toast_level(&mut app.ui, ToastLevel::Error, &message, "");
 						},
 						PendingKind::Page(key) => pages::answered(app, id, key, None),
+						PendingKind::EaInfo(ea) => function_resolved(app, id, *ea, None),
 						_ => {},
 					}
 					if let Some(view) = app
@@ -1420,18 +1420,16 @@ fn apply_reply(app: &mut Tern, id: u64, kind: PendingKind, reply: DisasmReply) {
 				view.hex.rev = view.hex.rev.wrapping_add(1);
 			}
 		},
-		(PendingKind::EaInfo(_), DisasmReply::EaInfo(info)) => {
+		(PendingKind::EaInfo(ea), DisasmReply::EaInfo(info)) => {
 			let func_ea = info.func_ea;
 			if let Some(view) = app
 				.stage
 				.registered_mut::<crate::view::disasm::DisasmView>(id)
 			{
-				if let Some(fea) = func_ea {
-					view.current_func_ea = Some(fea);
-				}
 				view.inspector.ea_info = Some(info);
 				view.inspector.rev = view.inspector.rev.wrapping_add(1);
 			}
+			function_resolved(app, id, ea, func_ea);
 		},
 		(PendingKind::Search { .. }, DisasmReply::Search(hits)) => {
 			if let Some(view) = app
@@ -1802,36 +1800,25 @@ fn sync_to_ea(app: &mut Tern, id: u64, ea: u64, center_linear: bool) {
 		b.cursor_ea = ea;
 	}
 
-	let (_show_linear, show_graph, show_call_graph, show_pseudo, show_hex, il_level) = app
+	let show_hex = app
 		.session
 		.pane(id)
 		.and_then(Pane::disasm)
-		.map_or((true, false, false, false, false, None), |b| {
-			let (l, g, p, h) = b.visible_surfaces();
-			let cg = b.primary_surface == StageSurface::CallGraph
-				|| (b.split_open && b.split_surface == StageSurface::CallGraph);
-			(l, g && !cg, cg, p, h, b.il_level.clone())
-		});
+		.is_some_and(|b| b.visible_surfaces().3);
 
-	let (is_ready, func_ea, need_cfg, need_pseudo) = if let Some(view) =
-		app.stage
-			.registered_mut::<crate::view::disasm::DisasmView>(id)
+	let (is_ready, resolved) = if let Some(view) = app
+		.stage
+		.registered_mut::<crate::view::disasm::DisasmView>(id)
 	{
-		let fea = view.find_func_containing(ea).or(view.current_func_ea);
-		view.current_func_ea = fea;
+		let ready = view.phase == BackendPhase::Ready;
+		let func = view.find_func_containing(ea);
+		if func.is_some() {
+			view.current_func_ea = func;
+		}
+		view.unresolved_ea = (ready && func.is_none()).then_some(ea);
 		pseudo::update_synced_lines(&mut view.pseudo, ea);
 		view.pseudo.rev = view.pseudo.rev.wrapping_add(1);
-		let need_cfg =
-			show_graph && fea.is_some_and(|f| view.graph.cfg.as_ref().is_none_or(|c| c.func_ea != f));
-		let need_pseudo = show_pseudo
-			&& fea.is_some_and(|f| {
-				view.pseudo.func.as_ref().is_none_or(|p| p.func_ea != f)
-					&& view.pseudo.loading_ea != Some(f)
-			});
-		if show_graph && !need_cfg {
-			graph::focus_ea(view, ea);
-		}
-		(view.phase == BackendPhase::Ready, fea, need_cfg, need_pseudo)
+		(ready, view.unresolved_ea.is_none())
 	} else {
 		return;
 	};
@@ -1843,37 +1830,90 @@ fn sync_to_ea(app: &mut Tern, id: u64, ea: u64, center_linear: bool) {
 		});
 		submit_op(app, id, DisasmOp::EaInfo { ea }, PendingKind::EaInfo(ea));
 		submit_op(app, id, DisasmOp::Xrefs { ea }, PendingKind::Xrefs { ea, open_modal: false });
-		if need_cfg && let Some(fea) = func_ea {
-			request_cfg(app, id, fea);
-		}
-		if show_call_graph && let Some(fea) = func_ea {
-			let need_cg = app
-				.stage
-				.registered::<crate::view::disasm::DisasmView>(id)
-				.is_some_and(|v| {
-					v.graph
-						.proximity
-						.as_ref()
-						.is_none_or(|p| p.center_ea != fea)
-				});
-			if need_cg {
-				request_call_graph(app, id, fea, 2, "both");
-			}
-		}
-		if need_pseudo && let Some(fea) = func_ea {
-			request_decompile(app, id, fea, il_level);
-		}
-		if show_hex {
-			let aligned = ea & !0xff;
-			submit_op(
-				app,
-				id,
-				DisasmOp::ReadBytes { ea: aligned, size: 2048 },
-				PendingKind::HexBytes { ea: aligned },
-			);
-		}
+	}
+	if resolved {
+		show_function(app, id);
+	}
+	if is_ready && show_hex {
+		let aligned = ea & !0xff;
+		submit_op(app, id, DisasmOp::ReadBytes { ea: aligned, size: 2048 }, PendingKind::HexBytes {
+			ea: aligned,
+		});
 	}
 	app.render();
+}
+
+/// Takes the worker's word for the function holding `ea` (`None`: it is in
+/// none), which the loaded rows may lack: it can be in a closed folder or on a
+/// page not loaded yet.
+fn function_resolved(app: &mut Tern, id: u64, ea: u64, func_ea: Option<u64>) {
+	let Some(view) = app
+		.stage
+		.registered_mut::<crate::view::disasm::DisasmView>(id)
+		.filter(|view| view.cursor_ea == ea)
+	else {
+		return;
+	};
+	let waited = view.unresolved_ea.take().is_some();
+	let moved = func_ea.is_some() && func_ea != view.current_func_ea;
+	if moved {
+		view.current_func_ea = func_ea;
+	}
+	if waited || moved {
+		show_function(app, id);
+	}
+}
+
+/// Loads the current function's graph and pseudocode where they show and are
+/// another function's.
+fn show_function(app: &mut Tern, id: u64) {
+	let Some((show_graph, show_call_graph, show_pseudo, il_level)) =
+		app.session.pane(id).and_then(Pane::disasm).map(|b| {
+			let (_, graph, pseudo, _) = b.visible_surfaces();
+			let calls = b.primary_surface == StageSurface::CallGraph
+				|| (b.split_open && b.split_surface == StageSurface::CallGraph);
+			(graph && !calls, calls, pseudo, b.il_level.clone())
+		})
+	else {
+		return;
+	};
+	let Some(view) = app
+		.stage
+		.registered_mut::<crate::view::disasm::DisasmView>(id)
+	else {
+		return;
+	};
+	let func_ea = view.current_func_ea;
+	let need_cfg =
+		show_graph && func_ea.is_some_and(|f| view.graph.cfg.as_ref().is_none_or(|c| c.func_ea != f));
+	if show_graph && !need_cfg {
+		graph::focus_ea(view, view.cursor_ea);
+	}
+	let Some(func_ea) = func_ea.filter(|_| view.phase == BackendPhase::Ready) else {
+		return;
+	};
+	let need_calls = show_call_graph
+		&& view
+			.graph
+			.proximity
+			.as_ref()
+			.is_none_or(|p| p.center_ea != func_ea);
+	let need_pseudo = show_pseudo
+		&& view
+			.pseudo
+			.func
+			.as_ref()
+			.is_none_or(|p| p.func_ea != func_ea)
+		&& view.pseudo.loading_ea != Some(func_ea);
+	if need_cfg {
+		request_cfg(app, id, func_ea);
+	}
+	if need_calls {
+		request_call_graph(app, id, func_ea, 2, "both");
+	}
+	if need_pseudo {
+		request_decompile(app, id, func_ea, il_level);
+	}
 }
 
 /// Navigates backward in the EA history stack (`Esc` / `⌘[`).

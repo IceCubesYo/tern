@@ -60,6 +60,7 @@ versions (`src/changelog.rs`).
 - Disassembler: lists stopped loading after a few thousand rows
 - Disassembler: a list kept showing an old filter's results after the filter was cleared in another list
 - Disassembler: a rename or other edit the database refuses now says why
+- Disassembler: jumping to a function not loaded in the list yet could leave the graph or pseudocode on the previous one
 
 #### omp & agent chats
 

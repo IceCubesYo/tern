@@ -17,6 +17,7 @@ use stencil_disasm::{
 	DisasmOp, ExportInfo, FunctionFolder, FunctionInfo, ImportInfo, ListSort, NameInfo, ProblemInfo,
 	SegmentInfo, StringInfo, TypeDetail, TypeKind, TypeSummary, static_list_names,
 };
+use stencil_kit::{LISTBOX_PAGE, TreeNav, TreeNavAction, TreeNavRow};
 use stencil_ui::{
 	Document, ItemSelection, Key, NodeId, PointerButton, RetainedComponent, ScrollBlock, Tag,
 	css::Length, ui,
@@ -46,6 +47,8 @@ enum SideAct {
 	FilterEscape(NodeId),
 	StepSelection(i32),
 	JumpSelected,
+	/// A key pressed in the empty filter while folders show.
+	TreeKey(Key),
 	OpenTabMenu(NodeId),
 	AddLocalType,
 	AddBookmark,
@@ -53,28 +56,87 @@ enum SideAct {
 	CycleSort,
 	CycleSidebar,
 	Jump(u64),
-	FunctionMenu { ea: u64, name: String, x: f32, y: f32 },
-	NameMenu { ea: u64, name: String, x: f32, y: f32 },
-	StringMenu { ea: u64, text: String, x: f32, y: f32 },
+	FunctionMenu {
+		row:  NodeId,
+		ea:   u64,
+		name: String,
+		x:    f32,
+		y:    f32,
+	},
+	NameMenu {
+		ea:   u64,
+		name: String,
+		x:    f32,
+		y:    f32,
+	},
+	StringMenu {
+		ea:   u64,
+		text: String,
+		x:    f32,
+		y:    f32,
+	},
 	RequestTypeDetail(String),
-	TypeMenu { name: String, c_decl: Option<String>, x: f32, y: f32 },
-	SymbolMenu { ea: u64, name: String, x: f32, y: f32 },
-	SegmentMenu { start: u64, name: String, x: f32, y: f32 },
-	BookmarkMenu { ea: u64, note: String, x: f32, y: f32 },
-	EditBookmark { ea: u64, note: String },
+	TypeMenu {
+		name:   String,
+		c_decl: Option<String>,
+		x:      f32,
+		y:      f32,
+	},
+	SymbolMenu {
+		ea:   u64,
+		name: String,
+		x:    f32,
+		y:    f32,
+	},
+	SegmentMenu {
+		start: u64,
+		name:  String,
+		x:     f32,
+		y:     f32,
+	},
+	BookmarkMenu {
+		ea:   u64,
+		note: String,
+		x:    f32,
+		y:    f32,
+	},
+	EditBookmark {
+		ea:   u64,
+		note: String,
+	},
 	ToggleBookmark(u64),
-	ProblemMenu { ea: u64, kind: String, desc: String, x: f32, y: f32 },
+	ProblemMenu {
+		ea:   u64,
+		kind: String,
+		desc: String,
+		x:    f32,
+		y:    f32,
+	},
 	LoadTypeLib(String),
 	FocusTilInput(NodeId),
-	TypeLibMenu { name: String, is_sig: bool, loaded: bool, x: f32, y: f32 },
+	TypeLibMenu {
+		name:   String,
+		is_sig: bool,
+		loaded: bool,
+		x:      f32,
+		y:      f32,
+	},
 	ApplySig(String),
-	EditType { name: String, c_decl: String },
+	EditType {
+		name:   String,
+		c_decl: String,
+	},
 	CloseTypeDetail,
 	LoadMore(SideTab, Option<String>),
 	ToggleNamedOnly,
-	NewFolder,
+	NewFolder(NodeId),
 	ToggleFolder(String),
-	FolderMenu { path: String, x: f32, y: f32 },
+	FolderMenu {
+		row:  NodeId,
+		path: String,
+		x:    f32,
+		y:    f32,
+	},
 	OpenRebase,
 	FocusRoot,
 }
@@ -116,6 +178,8 @@ struct SideSelection {
 	cursor:   u64,
 	function: Option<u64>,
 	filtered: Option<usize>,
+	/// Key of the row the arrow keys are on in a tree.
+	row:      Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -154,6 +218,12 @@ struct SideRowData {
 	bm_edit: Option<(u64, String)>,
 	click:   SideRowClick,
 	context: SideRowContext,
+}
+
+impl SideRowData {
+	fn selected(&self, selection: SideSelection, index: usize) -> bool {
+		selection.row == Some(self.key) || self.target.selected(selection, index)
+	}
 }
 
 #[derive(Clone)]
@@ -233,6 +303,8 @@ struct SidebarProps {
 	query:         u64,
 	named_only:    bool,
 	can_folder:    bool,
+	/// The rows are folders and what they hold.
+	tree:          bool,
 	body:          SideBodyData,
 	type_detail:   Option<TypeDetailData>,
 }
@@ -306,6 +378,7 @@ impl RetainedComponent for SidebarPane {
 		let stride = doc.zoom_of(root).factor() * ROW_H;
 		let p = &state.props;
 		let selection = state.selection;
+		let tree = p.tree;
 		// What the rows are drawn from, besides their place and the selection.
 		let filled = (p.revision.0, p.revision.2, p.revision.3, p.revision.4);
 		let table = match &p.body {
@@ -348,7 +421,9 @@ impl RetainedComponent for SidebarPane {
 							<span class="da-side-extra">
 								match p.tab {
 									SideTab::Functions if p.can_folder => <button class="da-ic-btn" title={stencil_i18n::tr!("disasm.new_folder")} aria-label={stencil_i18n::tr!("disasm.new_folder")}
-										on:click={SideAct::NewFolder}><i:folder-plus/></button>,
+										on:click={|doc, ev| {
+											doc.emit(ev.current, SideAct::NewFolder(ev.current));
+										}}><i:folder-plus/></button>,
 									SideTab::Types => <button class="da-ic-btn" title="New local type…" aria-label="New local type"
 										on:click={SideAct::AddLocalType}><i:plus/></button>,
 									SideTab::Bookmarks => <button class="da-ic-btn" title={stencil_i18n::tr!("disasm.add_or_edit_bookmark_at_current_address_alt_m", shortcut = crate::view::keymap::chord_label("alt+m"))} aria-label={stencil_i18n::tr!("disasm.add_bookmark")}
@@ -368,19 +443,31 @@ impl RetainedComponent for SidebarPane {
 						<i:search/>
 						<input ref={filter_ref} class="da-side-filter" autocomplete="off" spellcheck="false"
 							placeholder={stencil_i18n::tr!("files_carly.explorer.filter")} aria-label={stencil_i18n::tr!("disasm.filter_navigator")}
+							aria-activedescendant={selection.row.map(|key| row_id(root, key))}
 							on:input={|doc, ev| {
 								let q = doc.input_value(ev.current).to_owned();
 								doc.emit(ev.current, SideAct::FilterInput(q));
 							}}
-							on:keydown={|doc, ev| {
+							on:keydown={move |doc, ev| {
 								let Some(key_ev) = ev.as_key() else {
 									return;
 								};
+								let held = key_ev.mods.primary || key_ev.mods.alt || key_ev.mods.secondary || key_ev.mods.shift;
 								match key_ev.key {
 									Key::Escape => {
 										ev.stop();
 										ev.prevent();
 										doc.emit(ev.current, SideAct::FilterEscape(ev.current));
+									},
+									// An empty field has no use for the caret keys.
+									key @ (Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End
+										| Key::PageUp | Key::PageDown | Key::Enter)
+										if !held && doc.input_value(ev.current).is_empty()
+											&& doc.component_state::<Self>(root).is_some_and(|pane| pane.props.tree) =>
+									{
+										ev.stop();
+										ev.prevent();
+										doc.emit(ev.current, SideAct::TreeKey(key));
 									},
 									Key::Down => {
 										ev.stop();
@@ -412,14 +499,19 @@ impl RetainedComponent for SidebarPane {
 					</div>
 					if !p.collapsed && !p.hidden {
 						for (query, data) in [((p.tab as u8, p.query), Rc::clone(&table))], key = query {
-						<div class="da-side-list" ref={&mut *scroller_ref} on:scroll={move |doc, _| Self::scrolled(doc, root)}>
+						<div class="da-side-list" ref={&mut *scroller_ref} role={p.tree.then_some("tree")}
+							aria-label={p.tree.then_some(p.tab_title)} on:scroll={move |doc, _| Self::scrolled(doc, root)}>
 							match &p.body {
 								SideBodyData::Standard { empty: Some(msg), .. } => <div class="da-side-empty">{msg.as_ref()}</div>,
 								SideBodyData::Standard { rows, .. } => {
 									<VirtualList ref={&mut *list_ref} class="da-side-rows" selection={ItemSelection::Widget}
-										rows={rows.iter().enumerate().map(|(i, row)| (row.key, stencil_hash::hash((filled, i, row.target.selected(selection, i)))))}
+										rows={rows.iter().enumerate().map(|(i, row)| (row.key, stencil_hash::hash((filled, i, row.selected(selection, i)))))}
 										estimate={move |_, _| stride}>
-										|i, _key| <div class="da-row da-srow" class:on={data[i].target.selected(selection, i)}
+										|i, _key| <div class="da-row da-srow" class:on={data[i].selected(selection, i)}
+											id={tree.then(|| row_id(root, data[i].key))}
+											role={tree.then_some("treeitem")}
+											aria-level={tree.then(|| (data[i].depth + 1).to_string())}
+											aria-selected={tree.then(|| if data[i].selected(selection, i) { "true" } else { "false" })}
 											class:da-srow-folder={matches!(data[i].lead, SideLeadData::Folder { .. })}
 											style:padding-left={Length::Px(ROW_PAD + INDENT * f32::from(data[i].depth))}
 											aria-expanded={match data[i].lead {
@@ -452,7 +544,7 @@ impl RetainedComponent for SidebarPane {
 													&& let Some(r) = rows.get(i)
 												{
 													let act = match &r.context {
-														SideRowContext::Function { ea, name } => SideAct::FunctionMenu { ea: *ea, name: name.clone(), x: ev.x, y: ev.y },
+														SideRowContext::Function { ea, name } => SideAct::FunctionMenu { row: ev.current, ea: *ea, name: name.clone(), x: ev.x, y: ev.y },
 														SideRowContext::Name { ea, name } => SideAct::NameMenu { ea: *ea, name: name.clone(), x: ev.x, y: ev.y },
 														SideRowContext::String { ea, text } => SideAct::StringMenu { ea: *ea, text: text.clone(), x: ev.x, y: ev.y },
 														SideRowContext::Type { name, c_decl } => SideAct::TypeMenu { name: name.clone(), c_decl: c_decl.clone(), x: ev.x, y: ev.y },
@@ -460,7 +552,7 @@ impl RetainedComponent for SidebarPane {
 														SideRowContext::Segment { start, name } => SideAct::SegmentMenu { start: *start, name: name.clone(), x: ev.x, y: ev.y },
 														SideRowContext::Bookmark { ea, note } => SideAct::BookmarkMenu { ea: *ea, note: note.clone(), x: ev.x, y: ev.y },
 														SideRowContext::Problem { ea, kind, desc } => SideAct::ProblemMenu { ea: *ea, kind: kind.clone(), desc: desc.clone(), x: ev.x, y: ev.y },
-														SideRowContext::Folder(path) => SideAct::FolderMenu { path: path.clone(), x: ev.x, y: ev.y },
+														SideRowContext::Folder(path) => SideAct::FolderMenu { row: ev.current, path: path.clone(), x: ev.x, y: ev.y },
 														SideRowContext::None => return,
 													};
 													doc.emit(root, act);
@@ -708,6 +800,11 @@ impl RetainedComponent for SidebarPane {
 	}
 }
 
+/// Id of the tree row with `key` in the sidebar at `root`.
+fn row_id(root: NodeId, key: u64) -> String {
+	format!("da-row-{root:?}-{key:x}")
+}
+
 /// Mounts the docked navigator sidebar inside `parent` and stores handles in
 /// `state`.
 pub fn mount(ui: &mut Document, parent: NodeId, id: u64, state: &mut SidebarState) {
@@ -732,10 +829,13 @@ fn handle_action(app: &mut Tern, id: u64, act: &SideAct) {
 			if !cur.is_empty() {
 				app.ui.set_input_value(*filter_node, "");
 				on_filter_changed(app, id, String::new());
-			} else if let Some(view) = app.stage.registered::<DisasmView>(id) {
+			} else if let Some(view) = app.stage.registered_mut::<DisasmView>(id) {
+				view.sidebar.tree_row = None;
 				app.ui.focus(view.root);
+				app.render();
 			}
 		},
+		SideAct::TreeKey(key) => tree_key(app, id, *key),
 		SideAct::StepSelection(delta) => step_selection(app, id, *delta),
 		SideAct::JumpSelected => jump_selected_match(app, id),
 		SideAct::OpenTabMenu(btn) => {
@@ -775,8 +875,8 @@ fn handle_action(app: &mut Tern, id: u64, act: &SideAct) {
 		SideAct::CycleSort => cycle_sort(app, id),
 		SideAct::CycleSidebar => super::cycle_sidebar(app, id),
 		SideAct::Jump(ea) => super::jump_to(app, id, *ea),
-		SideAct::FunctionMenu { ea, name, x, y } => {
-			super::menus::function_row(app, id, *x, *y, *ea, name.clone());
+		SideAct::FunctionMenu { row, ea, name, x, y } => {
+			super::menus::function_row(app, id, *row, *x, *y, *ea, name.clone());
 		},
 		SideAct::NameMenu { ea, name, x, y } => {
 			super::menus::name_row(app, id, *x, *y, *ea, name.clone());
@@ -850,9 +950,11 @@ fn handle_action(app: &mut Tern, id: u64, act: &SideAct) {
 			pages::restart(app, id, SideTab::Functions);
 			app.render();
 		},
-		SideAct::NewFolder => super::menus::new_folder(app, id, "/", Vec::new()),
+		SideAct::NewFolder(button) => super::menus::new_folder(app, id, *button, "/", Vec::new()),
 		SideAct::ToggleFolder(path) => pages::toggle_folder(app, id, path),
-		SideAct::FolderMenu { path, x, y } => super::menus::folder_row(app, id, *x, *y, path),
+		SideAct::FolderMenu { row, path, x, y } => {
+			super::menus::folder_row(app, id, *row, *x, *y, path);
+		},
 		SideAct::OpenRebase => {
 			super::open_modal(app, id, ActiveModal::RebaseProgram { delta_hex: String::from("0x0") });
 		},
@@ -913,16 +1015,26 @@ pub fn sync(ui: &mut Document, view: &mut DisasmView, block: &DisasmBlock) {
 		cursor:   view.cursor_ea,
 		function: view.current_func_ea,
 		filtered: (!view.sidebar.filter.trim().is_empty()).then_some(view.sidebar.selected_idx),
+		row:      view.sidebar.tree_row,
 	};
 	ui.memo::<SideSelection, _>(root, selection, |ui, root| {
 		let list = ui.update_component::<SidebarPane, _>(root, |_, pane| {
-			let stepped = pane.selection.filtered != selection.filtered;
-			pane.selection = selection;
-			pane.list.filter(|_| stepped)
+			let was = std::mem::replace(&mut pane.selection, selection);
+			let at = if was.row == selection.row {
+				selection
+					.filtered
+					.filter(|_| was.filtered != selection.filtered)
+			} else {
+				selection.row.and_then(|key| {
+					let SideBodyData::Standard { rows, .. } = &pane.props.body else {
+						return None;
+					};
+					rows.iter().position(|row| row.key == key)
+				})
+			};
+			pane.list.zip(at)
 		});
-		if let Some(list) = list.flatten()
-			&& let Some(at) = selection.filtered
-		{
+		if let Some((list, at)) = list.flatten() {
 			ui.reveal_item(list, at, ScrollBlock::Nearest);
 		}
 	});
@@ -980,6 +1092,9 @@ fn sidebar_props(
 		query: view.sidebar.filter_seq,
 		named_only: view.sidebar.named_only,
 		can_folder: view.phase == BackendPhase::Ready && view.meta.capabilities.function_folders,
+		tree: tab == SideTab::Functions
+			&& view.phase == BackendPhase::Ready
+			&& view.sidebar.shows_folders(),
 		body,
 		type_detail,
 	}
@@ -1921,7 +2036,8 @@ fn build_libs(view: &DisasmView) -> SideBodyData {
 	}
 }
 
-fn on_filter_changed(app: &mut Tern, id: u64, q: String) {
+/// Searches the table showing for `q`; blank shows all of it.
+pub fn on_filter_changed(app: &mut Tern, id: u64, q: String) {
 	let tab = app
 		.session
 		.pane(id)
@@ -1958,6 +2074,80 @@ fn cycle_sort(app: &mut Tern, id: u64) {
 	}
 	pages::restart(app, id, tab);
 	app.render();
+}
+
+/// Moves through the folder tree, opens and closes its folders and jumps to
+/// its functions, as every tree's keys do.
+fn tree_key(app: &mut Tern, id: u64, key: Key) {
+	let Some(view) = app.stage.registered_mut::<DisasmView>(id) else {
+		return;
+	};
+	let Some(SideBodyData::Standard { rows, .. }) = view
+		.sidebar
+		.root
+		.and_then(|root| app.ui.component_state::<SidebarPane>(root))
+		.map(|pane| &pane.props.body)
+	else {
+		return;
+	};
+	let rows: Vec<&SideRowData> = rows
+		.iter()
+		.filter(|row| !matches!(row.click, SideRowClick::Unloaded(_)))
+		.collect();
+	let Some(at) = view
+		.sidebar
+		.tree_row
+		.and_then(|key| rows.iter().position(|row| row.key == key))
+	else {
+		if key == Key::Enter {
+			jump_selected_match(app, id);
+		} else {
+			view.sidebar.tree_row = rows.first().map(|row| row.key);
+			app.render();
+		}
+		return;
+	};
+	let nav: Vec<TreeNavRow<'_>> = rows
+		.iter()
+		.map(|row| TreeNavRow {
+			depth:        usize::from(row.depth),
+			has_children: matches!(row.lead, SideLeadData::Folder { .. }),
+			open:         matches!(row.lead, SideLeadData::Folder { open: true }),
+			label:        &row.label,
+		})
+		.collect();
+	match TreeNav::default().key(key, &nav, Some(at), LISTBOX_PAGE, 0.0) {
+		TreeNavAction::Move(to) => {
+			view.sidebar.tree_row = Some(rows[to].key);
+			app.render();
+		},
+		TreeNavAction::Fold(_) | TreeNavAction::Activate => match rows[at].click.clone() {
+			SideRowClick::Folder(path) => pages::toggle_folder(app, id, &path),
+			SideRowClick::Jump(ea) => super::jump_to(app, id, ea),
+			SideRowClick::TypeDetail(_) | SideRowClick::Unloaded(_) => {},
+		},
+		TreeNavAction::Handled | TreeNavAction::Ignored => {},
+	}
+}
+
+/// The rows of the sidebar at `root` as `(depth, label)`, `None` for the row
+/// standing for those not loaded.
+#[cfg(all(test, native))]
+pub fn rows(ui: &Document, root: NodeId) -> Vec<Option<(u16, String)>> {
+	let SideBodyData::Standard { rows, .. } = &ui
+		.component_state::<SidebarPane>(root)
+		.expect("the sidebar")
+		.props
+		.body
+	else {
+		return Vec::new();
+	};
+	rows
+		.iter()
+		.map(|row| {
+			(!matches!(row.click, SideRowClick::Unloaded(_))).then(|| (row.depth, row.label.clone()))
+		})
+		.collect()
 }
 
 fn step_selection(app: &mut Tern, id: u64, delta: i32) {

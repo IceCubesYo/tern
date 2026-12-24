@@ -213,30 +213,67 @@ pub struct DisasmSession {
 	cancel:      Arc<CancelState>,
 }
 
+/// The backend's end of a [`DisasmSession`]: the operations asked for and the
+/// events answering them.
+pub struct DisasmPeer {
+	cmd_rx:   Receiver<SupervisorCmd>,
+	event_tx: Sender<DisasmEvent>,
+	wake:     Wake,
+}
+
+impl DisasmPeer {
+	/// The next operation and the ticket its reply goes under, waiting for one;
+	/// `None` once the session closed.
+	pub fn recv(&self) -> Option<(u64, DisasmOp)> {
+		match self.cmd_rx.recv() {
+			Ok(SupervisorCmd::Op { ticket, op }) => Some((ticket, op)),
+			Ok(SupervisorCmd::Shutdown { .. }) | Err(_) => None,
+		}
+	}
+
+	/// The next operation already asked for, if any.
+	pub fn try_recv(&self) -> Option<(u64, DisasmOp)> {
+		match self.cmd_rx.try_recv() {
+			Ok(SupervisorCmd::Op { ticket, op }) => Some((ticket, op)),
+			Ok(SupervisorCmd::Shutdown { .. }) | Err(_) => None,
+		}
+	}
+
+	/// Sends `event` to the session.
+	pub fn send(&self, event: DisasmEvent) {
+		Emit { tx: &self.event_tx, wake: &self.wake }.send(event);
+	}
+}
+
 impl DisasmSession {
-	/// Spawn a background supervisor thread that resolves the backend, prepares
-	/// the database store, starts and authenticates the Python worker, opens the
-	/// binary, and services [`DisasmOp`]s.
-	pub fn start(opts: DisasmOpenOptions, wake: Wake) -> Self {
+	/// A session whose backend is the caller, at the other end.
+	pub fn pair(wake: Wake) -> (Self, DisasmPeer) {
 		let (cmd_tx, cmd_rx) = flume::unbounded();
 		let (event_tx, event_rx) = flume::unbounded();
-		let cancel = Arc::new(CancelState::new());
-		let cancel_bg = Arc::clone(&cancel);
-
-		let spawn_res = Builder::new("disasm-supervisor", Qos::User).spawn(move || {
-			run_supervisor(opts, cmd_rx, event_tx, wake, cancel_bg);
-		});
-		if let Err(err) = spawn_res {
-			tracing::error!(error = %err, "failed to spawn disasm-supervisor thread");
-		}
-
-		Self {
+		let session = Self {
 			cmd_tx,
 			event_rx,
 			next_ticket: AtomicU64::new(1),
 			closed: AtomicBool::new(false),
-			cancel,
+			cancel: Arc::new(CancelState::new()),
+		};
+		(session, DisasmPeer { cmd_rx, event_tx, wake })
+	}
+
+	/// Spawn a background supervisor thread that resolves the backend, prepares
+	/// the database store, starts and authenticates the Python worker, opens the
+	/// binary, and services [`DisasmOp`]s.
+	pub fn start(opts: DisasmOpenOptions, wake: Wake) -> Self {
+		let (session, DisasmPeer { cmd_rx, event_tx, wake }) = Self::pair(wake);
+		let cancel = Arc::clone(&session.cancel);
+
+		let spawn_res = Builder::new("disasm-supervisor", Qos::User).spawn(move || {
+			run_supervisor(opts, cmd_rx, event_tx, wake, cancel);
+		});
+		if let Err(err) = spawn_res {
+			tracing::error!(error = %err, "failed to spawn disasm-supervisor thread");
 		}
+		session
 	}
 
 	/// Enqueue a [`DisasmOp`] and return its monotonic ticket ID (matched on

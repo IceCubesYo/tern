@@ -113,11 +113,6 @@ en = "Copy line"
 tr = "Satırı kopyala"
 zh-Hans = "复制行"
 
-[disasm.create]
-en = "Create"
-tr = "Oluştur"
-zh-Hans = "创建"
-
 [disasm.cycle_sidebar_full_rail_hidden]
 en = "Cycle sidebar: Full / Rail / Hidden ([)"
 tr = "Kenar çubuğu: Tam / Dar / Gizli ([)"
@@ -192,6 +187,11 @@ zh-Hans = "适应视图 (0)"
 en = "Fit graph to view (0)"
 tr = "Grafiği görünüme sığdır (0)"
 zh-Hans = "将图形适应到视图 (0)"
+
+[disasm.folder_name]
+en = "Folder name"
+tr = "Klasör adı"
+zh-Hans = "文件夹名称"
 
 [disasm.forward]
 en = "Forward"
