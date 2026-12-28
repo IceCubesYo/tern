@@ -71,6 +71,16 @@ impl SidebarState {
 			.any(|key| key.tab == tab && key.seq == self.filter_seq && key.folder.as_deref() == folder)
 	}
 
+	/// The query behind the rows `tab` shows. The backend's tables keep the
+	/// last one's until its answer comes; the rest filter what they hold.
+	pub const fn rows_query(&self, tab: SideTab, ready: bool) -> u64 {
+		match tab {
+			SideTab::Segments | SideTab::Bookmarks | SideTab::Libs => self.filter_seq,
+			_ if ready => self.loaded_seq[tab as usize],
+			_ => self.filter_seq,
+		}
+	}
+
 	/// Whether a page of `tab` for an earlier filter or sort is on its way.
 	fn is_superseded(&self, tab: SideTab) -> bool {
 		self
@@ -141,6 +151,16 @@ pub fn answered(app: &mut Tern, id: u64, key: &PageKey, reply: Option<DisasmRepl
 		restart(app, id, key.tab);
 	} else if let Some(reply) = reply {
 		apply(view, key, reply);
+	} else if let Some(path) = &key.folder
+		&& view
+			.sidebar
+			.open_folders
+			.get(path)
+			.is_some_and(|list| list.items.is_empty())
+	{
+		// Closed again, so that opening it asks once more.
+		view.sidebar.open_folders.remove(path);
+		view.sidebar.rev = view.sidebar.rev.wrapping_add(1);
 	}
 }
 
@@ -302,6 +322,11 @@ fn apply(view: &mut DisasmView, key: &PageKey, reply: DisasmReply) {
 			merge(&mut side.functions, &mut side.functions_total, page);
 		},
 		(DisasmReply::Functions(page), Some(path)) => {
+			if !side.functions_tree || side.loaded_seq[key.tab as usize] != key.seq {
+				// The rows showing are an earlier query's: its own root page failed
+				// or is still to come, and asks for the folders again.
+				return;
+			}
 			if page.offset == 0 {
 				side.disown(&page.items);
 			}

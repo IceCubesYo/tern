@@ -1089,7 +1089,9 @@ fn sidebar_props(
 		tab_title: tab_title(tab),
 		tab_count_str: format_compact_count(count),
 		sort_tip,
-		query: view.sidebar.filter_seq,
+		query: view
+			.sidebar
+			.rows_query(tab, view.phase == BackendPhase::Ready),
 		named_only: view.sidebar.named_only,
 		can_folder: view.phase == BackendPhase::Ready && view.meta.capabilities.function_folders,
 		tree: tab == SideTab::Functions

@@ -1226,6 +1226,7 @@ fn handle_event(app: &mut Tern, id: u64, ev: DisasmEvent) {
 				.stage
 				.registered_mut::<crate::view::disasm::DisasmView>(id)
 			{
+				view.sidebar.loading.clear();
 				view.push_log(format!("Worker exited: {message}"));
 				view.phase = BackendPhase::Fallback(message);
 			}
@@ -2949,6 +2950,7 @@ pub fn switch_slice(app: &mut Tern, id: u64, arch: String) {
 		.registered_mut::<crate::view::disasm::DisasmView>(id)
 	{
 		view.phase = BackendPhase::Starting;
+		view.sidebar.loading.clear();
 		view.linear.invalidate();
 		seed_static_snapshot(view, &path, Some(&arch));
 	}

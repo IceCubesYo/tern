@@ -2,7 +2,10 @@
 
 use std::collections::HashSet;
 
-use stencil_disasm::{DisasmOp, supervisor::DisasmPeer};
+use stencil_disasm::{
+	DisasmError, DisasmEvent, DisasmOp,
+	supervisor::{DisasmPeer, DisasmSession},
+};
 use stencil_ui::{InputEvent, Key, Modifiers, NodeId, ScrollBehavior};
 
 use super::{
@@ -54,6 +57,15 @@ impl Bench {
 		let labels = self.labels();
 		let distinct: HashSet<&String> = labels.iter().collect();
 		assert_eq!(distinct.len(), labels.len(), "a row shows twice after {op:?}");
+	}
+
+	/// Fails one operation and draws.
+	fn fail(&mut self, (ticket, _): &(u64, DisasmOp)) {
+		let result = Err(DisasmError::Worker("refused".into()));
+		self
+			.peer
+			.send(DisasmEvent::Reply { ticket: *ticket, result, dirty: false });
+		self.draw();
 	}
 
 	/// Answers everything asked for, in order, until nothing is.
@@ -178,8 +190,62 @@ fn a_page_still_coming_never_joins_another_filters_rows() {
 	bench.scroll_to_end();
 	bench.settle();
 	let all = bench.names(|_| true);
-	let shown = bench.labels();
-	assert_eq!(shown, all[..shown.len()]);
+	assert_eq!(bench.labels(), all[..pages::PAGE]);
+	bench.scroll_to_end();
+	bench.settle();
+	assert_eq!(bench.labels(), all[..2 * pages::PAGE]);
+}
+
+#[test]
+fn a_page_lost_with_its_backend_does_not_block_the_next_one() {
+	let mut bench = Bench::new(false);
+	bench.scroll_to_end();
+	assert_eq!(bench.asked().len(), 1);
+
+	super::switch_slice(&mut bench.app, bench.id, "arm64".into());
+	let (session, peer) = DisasmSession::pair(stencil_thread::Wake::Noop);
+	bench.app.disasm.sessions.insert(bench.id, session);
+	bench.peer = peer;
+	bench.filter("socket");
+	bench.peer.send(bench.database.opened());
+	bench.settle();
+	let sockets = bench.names(|name| name.contains("socket"));
+	assert_eq!(bench.labels(), sockets[..pages::PAGE]);
+}
+
+#[test]
+fn a_folder_page_never_joins_an_earlier_searchs_results() {
+	let mut bench = Bench::new(true);
+	pages::toggle_folder(&mut bench.app, bench.id, "/ui");
+	bench.settle();
+	let held = bench.database.functions[741].name.clone();
+	bench.filter(&held);
+	bench.settle();
+
+	bench.filter("");
+	let asked = bench.asked();
+	let (folders, root): (Vec<_>, Vec<_>) = asked.into_iter().partition(
+		|(_, op)| matches!(op, DisasmOp::ListFunctions { folder: Some(path), .. } if path == "/ui"),
+	);
+	assert_eq!((root.len(), folders.len()), (1, 1), "{root:?} {folders:?}");
+	bench.fail(&root[0]);
+	bench.answer(&folders[0]);
+	assert_eq!(bench.labels(), [held]);
+}
+
+#[test]
+fn a_folder_that_failed_to_load_opens_on_the_next_try() {
+	let mut bench = Bench::new(true);
+	let closed = bench.labels();
+	pages::toggle_folder(&mut bench.app, bench.id, "/ui");
+	let asked = bench.asked();
+	assert_eq!(asked.len(), 1, "{asked:?}");
+	bench.fail(&asked[0]);
+	assert_eq!(bench.labels(), closed);
+
+	pages::toggle_folder(&mut bench.app, bench.id, "/ui");
+	bench.settle();
+	assert_eq!(bench.labels()[2], bench.database.functions[740].name);
 }
 
 #[test]
